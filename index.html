@@ -25,6 +25,7 @@ ul{list-style:none;padding:0;margin:.5rem 0;max-height:16rem;overflow:auto}
 li{display:flex;gap:.5rem;justify-content:space-between;border-bottom:1px solid var(--line);padding:.4rem 0;word-break:break-all}
 small{color:var(--mute);display:block}
 footer{margin-top:1.5rem;text-align:center}
+progress{width:100%;accent-color:var(--blue);margin-top:.5rem}
 a{color:var(--blue);word-break:break-all}
 #status{white-space:pre-wrap}
 .err{color:var(--bad)}
@@ -72,6 +73,7 @@ a{color:var(--blue);word-break:break-all}
 <label for="icon">Home screen icon (optional)</label>
 <input id="icon" type="file" accept="image/*">
 <small>Any image works. It is cropped to a square and resized for you.</small>
+<div id="iconBox" hidden><canvas id="preview" width="180" height="180" role="img" aria-label="Icon preview"></canvas><progress id="bar" max="4"></progress><small id="iconState" role="status"></small></div>
 <label for="msg">Change note</label>
 <input id="msg" value="Update site">
 <button class="main" id="publish">Publish</button>
@@ -80,7 +82,7 @@ a{color:var(--blue);word-break:break-all}
 
 <section id="out" hidden><div id="status" role="status"></div><div id="link"></div></section>
 <button id="logout" hidden>Disconnect</button>
-<footer><small>Pages Press v1.3.0, updated 23 December 2026</small></footer>
+<footer><small>Pages Press v1.4.1, updated 23 December 2026</small></footer>
 </main>
 <script>
 const $=id=>document.getElementById(id);
@@ -117,7 +119,7 @@ async function selectRepo(){
   const name=$('repo').value;current=repos.find(r=>r.name===name)||null;tree=[];
   $('newBox').hidden=!!current;$('existing').hidden=!current;$('current').replaceChildren();
   $('out').hidden=true;$('link').replaceChildren();
-  if(!current)return;
+  if(!current){$('publish').disabled=false;return}
   $('publish').disabled=true;
   try{
     const base=`/repos/${user}/${name}`;
@@ -188,6 +190,29 @@ function addTags(html,name,v,force){
   return lead+'\n'+tags+html.slice(lead.length);
 }
 const put=(path,file)=>{queue=queue.filter(q=>q.path!==path);queue.push({path,file})};
+function step(n,text){$('iconBox').hidden=false;$('bar').value=n;$('iconState').textContent=text}
+function square(c,img,size){
+  const side=Math.min(img.width,img.height),x=c.getContext('2d');c.width=c.height=size;
+  x.fillStyle='#fff';x.fillRect(0,0,size,size);x.imageSmoothingQuality='high';
+  x.drawImage(img,(img.width-side)/2,(img.height-side)/2,side,side,0,0,size,size);
+}
+async function readImage(file){
+  $('preview').getContext('2d').clearRect(0,0,180,180);
+  step(0,'Reading your image…');await wait(150);
+  try{return await createImageBitmap(file)}
+  catch{step(0,'Could not read that image. Try a JPG or PNG.');throw new Error('that image could not be read. Try a JPG or PNG')}
+}
+async function previewIcon(){
+  const file=$('icon').files[0];if(!file){$('iconBox').hidden=true;return}
+  $('publish').disabled=true;
+  try{
+    const img=await readImage(file);
+    step(2,'Cropping and resizing…');await wait(250);
+    square($('preview'),img,180);
+    step(4,'Icon ready. It will be added when you publish.');
+  }catch{}
+  $('publish').disabled=false;
+}
 async function applyIcon(base,name,image,dels){
   let html=queue.find(q=>q.path==='index.html')?.file;
   const had=tree.some(f=>f.path==='apple-touch-icon.png')&&!dels.includes('apple-touch-icon.png');
@@ -195,15 +220,15 @@ async function applyIcon(base,name,image,dels){
   const v=Date.now();
   if(image){
     say('Preparing your icon…');
-    let img;try{img=await createImageBitmap(image)}catch{throw new Error('that image could not be read. Try a JPG or PNG')}
-    const side=Math.min(img.width,img.height);
-    for(const [path,size] of [['apple-touch-icon.png',180],['icon-192.png',192],['icon-512.png',512]]){
-      const c=document.createElement('canvas');c.width=c.height=size;const x=c.getContext('2d');
-      x.fillStyle='#fff';x.fillRect(0,0,size,size);x.imageSmoothingQuality='high';
-      x.drawImage(img,(img.width-side)/2,(img.height-side)/2,side,side,0,0,size,size);
+    const img=await readImage(image);
+    square($('preview'),img,180);
+    for(const [i,[path,size]] of [['apple-touch-icon.png',180],['icon-192.png',192],['icon-512.png',512]].entries()){
+      step(i+1,`Making icon ${i+1} of 3 (${size} × ${size})…`);await wait(250);
+      const c=document.createElement('canvas');square(c,img,size);
       put(path,await new Promise((ok,no)=>c.toBlob(b=>b?ok(b):no(new Error('icon resizing failed')),'image/png')));
     }
     put('pp.webmanifest',new Blob([JSON.stringify({name,short_name:name,start_url:'./',display:'standalone',icons:[192,512].map(n=>({src:`icon-${n}.png?v=${v}`,sizes:`${n}x${n}`,type:'image/png'}))})]));
+    step(4,'Icon images ready.');
   }
   if(!html){
     const f=tree.find(f=>f.path==='index.html');
@@ -271,7 +296,7 @@ async function publish(){
   if(image&&!paths.has('index.html'))return say('An icon needs an index.html. Add one and publish again.',true);
   if(dels.length&&!confirm(`Delete ${dels.length} file(s)?`))return;
   if([...paths].some(p=>/(^|\/)_/.test(p))&&!paths.has('.nojekyll'))queue.push({path:'.nojekyll',file:new Blob([])});
-  busy=true;$('publish').disabled=$('repo').disabled=true;$('link').replaceChildren();$('check').hidden=true;
+  busy=true;$('publish').disabled=$('repo').disabled=true;$('link').replaceChildren();
   const base=`/repos/${user}/${name}`;
   try{
     if(!current){
@@ -316,6 +341,7 @@ async function publish(){
   busy=false;$('publish').disabled=$('repo').disabled=false;
 }
 $('connect').onclick=connect;$('repo').onchange=selectRepo;$('files').onchange=addFiles;$('publish').onclick=publish;$('force').onclick=force;
+$('icon').onchange=previewIcon;
 $('logout').onclick=()=>{store.set('');location.reload()};
 const saved=store.get();if(saved){$('token').value=saved;$('remember').checked=true;connect()}
 </script>
