@@ -31,6 +31,8 @@ a{color:var(--blue);word-break:break-all}
 .err{color:var(--bad)}
 [hidden]{display:none!important}
 </style>
+<link rel="apple-touch-icon" href="apple-touch-icon.png?v=1798001118497">
+<link rel="manifest" href="pp.webmanifest?v=1798001118497">
 </head>
 <body>
 <main>
@@ -182,8 +184,8 @@ const b64=file=>new Promise((ok,no)=>{const r=new FileReader();r.onload=()=>ok(r
 function addTags(html,name,v,force){
   if(!force&&/<link[^>]*apple-touch-icon/i.test(html))return html;
   html=html.replace(/[ \t]*<link\b[^>]*rel=["']?apple-touch-icon[^>]*>\n?/gi,'').replace(/[ \t]*<link\b[^>]*href=["']pp\.webmanifest[^>]*>\n?/gi,'');
-  let tags=`<link rel="apple-touch-icon" href="apple-touch-icon.png?v=${v}">\n`;
-  if(!/<link[^>]*rel=["']?manifest/i.test(html))tags+=`<link rel="manifest" href="pp.webmanifest?v=${v}">\n`;
+  let tags=`\n`;
+  if(!/<link[^>]*rel=["']?manifest/i.test(html))tags+=`\n`;
   if(!/apple-mobile-web-app-title/i.test(html))tags+=`<meta name="apple-mobile-web-app-title" content="${name}">\n`;
   for(const re of [/<\/head>/i,/<body[\s>]/i])if(re.test(html))return html.replace(re,m=>tags+m);
   const lead=html.match(/^\s*(<!doctype[^>]*>)?\s*(<html[^>]*>)?/i)[0];
