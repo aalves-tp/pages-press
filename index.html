@@ -1,0 +1,204 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src https://api.github.com; base-uri 'none'; form-action 'none'">
+<title>Pages Press</title>
+<style>
+:root{color-scheme:light dark;--bg:#eef1f6;--card:#fff;--ink:#17233b;--mute:#5a657a;--line:#cbd3e1;--blue:#2447d5;--bad:#b3261e}
+@media(prefers-color-scheme:dark){:root{--bg:#121826;--card:#1b2335;--ink:#e8ecf5;--mute:#a3adc2;--line:#344057;--blue:#7f9bff;--bad:#ff8f86}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.45 -apple-system,system-ui,sans-serif;padding:env(safe-area-inset-top) 0 env(safe-area-inset-bottom)}
+main{max-width:34rem;margin:auto;padding:1rem}
+h1{font:700 2rem ui-serif,Georgia,serif;margin:.5rem 0 1rem}
+h2{font-size:1.1rem;margin:0 0 .5rem}
+section{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:1rem;margin-bottom:1rem}
+label{display:block;margin:.7rem 0 .2rem}
+input,select,button{font:inherit;color:inherit}
+input:not([type=checkbox],[type=file]),select{width:100%;padding:.65rem;border:1px solid var(--line);border-radius:8px;background:var(--bg)}
+input[type=file]{max-width:100%}
+button{padding:.65rem 1rem;border:1px solid var(--blue);border-radius:8px;background:none;color:var(--blue);margin-top:.7rem}
+button.main{background:var(--blue);color:var(--card);width:100%;font-weight:600}
+button:disabled{opacity:.5}
+ul{list-style:none;padding:0;margin:.5rem 0;max-height:16rem;overflow:auto}
+li{display:flex;gap:.5rem;justify-content:space-between;border-bottom:1px solid var(--line);padding:.4rem 0;word-break:break-all}
+small{color:var(--mute);display:block}
+a{color:var(--blue);word-break:break-all}
+#status{white-space:pre-wrap}
+.err{color:var(--bad)}
+[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<main>
+<h1>Pages Press</h1>
+
+<section id="login">
+<h2>Connect GitHub</h2>
+<label for="token">Access token</label>
+<input id="token" type="password" autocomplete="current-password">
+<label><input id="remember" type="checkbox"> Remember on this device</label>
+<button class="main" id="connect">Connect</button>
+<small>Create a fine-grained token at github.com/settings/personal-access-tokens with access to all repositories and read and write for Administration, Contents and Pages.</small>
+</section>
+
+<div id="app" hidden>
+<section>
+<h2>Project</h2>
+<small id="who"></small>
+<label for="repo">Repository</label>
+<select id="repo"></select>
+<div id="newBox">
+<label for="name">New repository name</label>
+<input id="name" autocapitalize="off" autocorrect="off" placeholder="my-project">
+<small>It will be public.</small>
+</div>
+<div id="existing" hidden>
+<small>Current files. Tick any you want to delete.</small>
+<ul id="current"></ul>
+</div>
+</section>
+
+<section>
+<h2>Files</h2>
+<input id="files" type="file" multiple aria-label="Choose files">
+<label for="folder">Upload into folder (optional)</label>
+<input id="folder" autocapitalize="off" placeholder="for example: css">
+<small>Files with the same path are replaced. Add more batches for other folders.</small>
+<ul id="queue"></ul>
+<label for="msg">Change note</label>
+<input id="msg" value="Update site">
+<button class="main" id="publish">Publish</button>
+</section>
+</div>
+
+<section id="out" hidden><div id="status" role="status"></div><div id="link"></div><button id="check" hidden>Check if live</button></section>
+<button id="logout" hidden>Disconnect</button>
+</main>
+<script>
+const $=id=>document.getElementById(id);
+let token='',user='',repos=[],queue=[],tree=[],current=null,busy=false;
+const store={get(){try{return localStorage.getItem('pp_token')}catch{return null}},set(v){try{v?localStorage.setItem('pp_token',v):localStorage.removeItem('pp_token')}catch{}}};
+
+async function api(path,method='GET',body){
+  const r=await fetch('https://api.github.com'+path,{method,cache:'no-store',headers:{Authorization:'Bearer '+token,Accept:'application/vnd.github+json'},body:body&&JSON.stringify(body)});
+  const d=r.status===204?{}:await r.json().catch(()=>({}));
+  if(!r.ok){const e=new Error((d.message||'Request failed')+' ('+r.status+')');e.status=r.status;throw e}
+  return d;
+}
+const enc=p=>p.split('/').map(encodeURIComponent).join('/');
+const say=(t,bad)=>{$('out').hidden=false;$('status').textContent=t;$('status').className=bad?'err':''};
+function row(list,text,control){const li=document.createElement('li'),s=document.createElement('span');s.textContent=text;li.append(s,control);$(list).append(li)}
+
+async function connect(){
+  token=$('token').value.trim();if(!token)return say('Paste your token first.',true);
+  try{
+    say('Connecting…');
+    user=(await api('/user')).login;
+    await loadRepos();
+    store.set($('remember').checked?token:'');
+    $('who').textContent='Signed in as '+user;
+    $('login').hidden=true;$('app').hidden=$('logout').hidden=false;$('out').hidden=true;
+  }catch(e){say('Could not connect: '+e.message,true)}
+}
+async function loadRepos(){
+  repos=[];
+  for(let p=1;;p++){const d=await api(`/user/repos?affiliation=owner&sort=pushed&per_page=100&page=${p}`);repos.push(...d);if(d.length<100)break}
+  $('repo').replaceChildren(new Option('+ Create a new project',''),...repos.map(r=>new Option(r.name+(r.private?' (private)':''),r.name)));
+}
+async function selectRepo(){
+  const name=$('repo').value;current=repos.find(r=>r.name===name)||null;tree=[];
+  $('newBox').hidden=!!current;$('existing').hidden=!current;$('current').replaceChildren();
+  $('out').hidden=true;$('link').replaceChildren();$('check').hidden=true;
+  if(!current)return;
+  $('publish').disabled=true;
+  try{
+    const base=`/repos/${user}/${name}`;
+    let branch=current.default_branch;
+    try{branch=(await api(base+'/pages')).source?.branch||branch}catch(e){if(e.status!==404)throw e}
+    current.branch=branch;
+    try{const t=await api(`${base}/git/trees/${enc(branch)}?recursive=1`);tree=t.tree.filter(f=>f.type==='blob');if(t.truncated)say('This repo is large, so the file list is incomplete.')}
+    catch(e){if(e.status!==404&&e.status!==409)throw e}
+    if($('repo').value!==name)return;
+    $('current').replaceChildren();
+    tree.forEach(f=>{const c=document.createElement('input');c.type='checkbox';c.value=f.path;c.setAttribute('aria-label','Delete '+f.path);row('current',f.path,c)});
+  }catch(e){say('Could not load the project: '+e.message,true)}
+  $('publish').disabled=false;
+}
+function addFiles(){
+  const dir=$('folder').value.trim().replace(/^\/+|\/+$/g,'');
+  for(const f of $('files').files){const path=(dir?dir+'/':'')+f.name;queue=queue.filter(q=>q.path!==path);queue.push({path,file:f})}
+  $('files').value='';drawQueue();
+}
+function drawQueue(){
+  $('queue').replaceChildren();
+  queue.forEach(q=>{const b=document.createElement('button');b.textContent='Remove';b.style.margin=0;b.onclick=()=>{queue=queue.filter(x=>x!==q);drawQueue()};row('queue',q.path,b)});
+}
+const b64=file=>new Promise((ok,no)=>{const r=new FileReader();r.onload=()=>ok(r.result.split(',')[1]||'');r.onerror=()=>no(new Error('Cannot read '+file.name));r.readAsDataURL(file)});
+
+async function publish(){
+  if(busy)return;
+  const dels=[...document.querySelectorAll('#current input:checked')].map(c=>c.value).filter(p=>!queue.some(q=>q.path===p));
+  const name=current?current.name:$('name').value.trim();
+  if(!/^[\w.-]+$/.test(name))return say('Use letters, numbers, dots, hyphens or underscores for the name.',true);
+  if(current&&!queue.length&&!dels.length&&!confirm('No file changes. Just turn on Pages for this repo?'))return;
+  if(!current&&!queue.length)return say('Add at least one file.',true);
+  if(current?.private&&!confirm('This repo is private. Pages needs a paid plan for private repos, and the site is usually public. Continue?'))return;
+  const paths=new Set([...tree.map(f=>f.path).filter(p=>!dels.includes(p)),...queue.map(q=>q.path)]);
+  if(!paths.has('index.html')&&!confirm('There is no index.html, so the home page may not work. Publish anyway?'))return;
+  if(dels.length&&!confirm(`Delete ${dels.length} file(s)?`))return;
+  busy=true;$('publish').disabled=$('repo').disabled=true;$('link').replaceChildren();$('check').hidden=true;
+  const base=`/repos/${user}/${name}`;
+  try{
+    if(!current){
+      say('Creating repository…');
+      current=await api('/user/repos','POST',{name,auto_init:true,private:false});
+      current.branch=current.default_branch;
+      repos.unshift(current);$('repo').add(new Option(name,name),1);$('repo').value=name;$('newBox').hidden=true;
+    }
+    const branch=current.branch;
+    if(queue.length||dels.length){
+      let ref;
+      for(let i=0;!ref;i++){
+        try{ref=await api(`${base}/git/ref/heads/${enc(branch)}`)}
+        catch(e){
+          if(i>3||(e.status!==404&&e.status!==409))throw e;
+          if(e.status===409&&i>1)await api(base+'/contents/.nojekyll','PUT',{message:'Start site',content:''});
+          await new Promise(r=>setTimeout(r,1500));
+        }
+      }
+      const parent=await api(`${base}/git/commits/${ref.object.sha}`);
+      const entries=dels.map(path=>({path,mode:'100644',type:'blob',sha:null}));
+      for(const [i,q] of queue.entries()){
+        say(`Uploading ${i+1} of ${queue.length}: ${q.path}`);
+        const blob=await api(base+'/git/blobs','POST',{content:await b64(q.file),encoding:'base64'});
+        entries.push({path:q.path,mode:tree.find(f=>f.path===q.path)?.mode||'100644',type:'blob',sha:blob.sha});
+      }
+      say('Saving changes…');
+      const t=await api(base+'/git/trees','POST',{base_tree:parent.tree.sha,tree:entries});
+      const c=await api(base+'/git/commits','POST',{message:$('msg').value||'Update site',tree:t.sha,parents:[ref.object.sha]});
+      await api(`${base}/git/refs/heads/${enc(branch)}`,'PATCH',{sha:c.sha});
+      queue=[];drawQueue();
+    }
+    say('Turning on Pages…');
+    let pages;
+    try{pages=await api(base+'/pages')}
+    catch(e){if(e.status!==404)throw e;pages=await api(base+'/pages','POST',{source:{branch,path:'/'}})}
+    const url=pages.html_url||`https://${user}.github.io/${name}/`;
+    await selectRepo();
+    say('Published. GitHub usually needs a minute or two to update the site.');
+    const a=document.createElement('a');a.href=url;a.textContent=url;a.target='_blank';a.rel='noopener';$('link').replaceChildren(a);
+    $('check').hidden=false;$('check').onclick=async()=>{
+      try{const b=await api(base+'/pages/builds/latest');say(b.status==='built'?'Latest build finished. Reload your site.':b.status==='errored'?'Build failed: '+(b.error?.message||'check the repo'):'Still building…',b.status==='errored')}
+      catch(e){say('No build status available: '+e.message,true)}
+    };
+  }catch(e){say('Publishing stopped: '+e.message+'\nYour selected files are still listed, so you can try again.',true)}
+  busy=false;$('publish').disabled=$('repo').disabled=false;
+}
+$('connect').onclick=connect;$('repo').onchange=selectRepo;$('files').onchange=addFiles;$('publish').onclick=publish;
+$('logout').onclick=()=>{store.set('');location.reload()};
+const saved=store.get();if(saved){$('token').value=saved;$('remember').checked=true;connect()}
+</script>
+</body>
+</html>
