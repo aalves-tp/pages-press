@@ -58,6 +58,7 @@ a{color:var(--blue);word-break:break-all}
 <div id="existing" hidden>
 <small>Current files. Tick any you want to delete.</small>
 <ul id="current"></ul>
+<button id="force">Force site live</button>
 </div>
 </section>
 
@@ -68,15 +69,18 @@ a{color:var(--blue);word-break:break-all}
 <input id="folder" autocapitalize="off" placeholder="for example: css">
 <small>ZIP files are unzipped automatically. Files with the same path are replaced. Add more batches for other folders.</small>
 <ul id="queue"></ul>
+<label for="icon">Home screen icon (optional)</label>
+<input id="icon" type="file" accept="image/*">
+<small>Any image works. It is cropped to a square and resized for you.</small>
 <label for="msg">Change note</label>
 <input id="msg" value="Update site">
 <button class="main" id="publish">Publish</button>
 </section>
 </div>
 
-<section id="out" hidden><div id="status" role="status"></div><div id="link"></div><button id="check" hidden>Check if live</button></section>
+<section id="out" hidden><div id="status" role="status"></div><div id="link"></div></section>
 <button id="logout" hidden>Disconnect</button>
-<footer><small>Pages Press v1.2.0, updated 23 December 2026</small></footer>
+<footer><small>Pages Press v1.3.0, updated 23 December 2026</small></footer>
 </main>
 <script>
 const $=id=>document.getElementById(id);
@@ -112,7 +116,7 @@ async function loadRepos(){
 async function selectRepo(){
   const name=$('repo').value;current=repos.find(r=>r.name===name)||null;tree=[];
   $('newBox').hidden=!!current;$('existing').hidden=!current;$('current').replaceChildren();
-  $('out').hidden=true;$('link').replaceChildren();$('check').hidden=true;
+  $('out').hidden=true;$('link').replaceChildren();
   if(!current)return;
   $('publish').disabled=true;
   try{
@@ -173,16 +177,98 @@ function drawQueue(){
 }
 const b64=file=>new Promise((ok,no)=>{const r=new FileReader();r.onload=()=>ok(r.result.split(',')[1]||'');r.onerror=()=>no(new Error('Cannot read '+file.name));r.readAsDataURL(file)});
 
+function addTags(html,name,v,force){
+  if(!force&&/<link[^>]*apple-touch-icon/i.test(html))return html;
+  html=html.replace(/[ \t]*<link\b[^>]*rel=["']?apple-touch-icon[^>]*>\n?/gi,'').replace(/[ \t]*<link\b[^>]*href=["']pp\.webmanifest[^>]*>\n?/gi,'');
+  let tags=`<link rel="apple-touch-icon" href="apple-touch-icon.png?v=${v}">\n`;
+  if(!/<link[^>]*rel=["']?manifest/i.test(html))tags+=`<link rel="manifest" href="pp.webmanifest?v=${v}">\n`;
+  if(!/apple-mobile-web-app-title/i.test(html))tags+=`<meta name="apple-mobile-web-app-title" content="${name}">\n`;
+  for(const re of [/<\/head>/i,/<body[\s>]/i])if(re.test(html))return html.replace(re,m=>tags+m);
+  const lead=html.match(/^\s*(<!doctype[^>]*>)?\s*(<html[^>]*>)?/i)[0];
+  return lead+'\n'+tags+html.slice(lead.length);
+}
+const put=(path,file)=>{queue=queue.filter(q=>q.path!==path);queue.push({path,file})};
+async function applyIcon(base,name,image,dels){
+  let html=queue.find(q=>q.path==='index.html')?.file;
+  const had=tree.some(f=>f.path==='apple-touch-icon.png')&&!dels.includes('apple-touch-icon.png');
+  if(!image&&!(had&&html))return;
+  const v=Date.now();
+  if(image){
+    say('Preparing your icon…');
+    let img;try{img=await createImageBitmap(image)}catch{throw new Error('that image could not be read. Try a JPG or PNG')}
+    const side=Math.min(img.width,img.height);
+    for(const [path,size] of [['apple-touch-icon.png',180],['icon-192.png',192],['icon-512.png',512]]){
+      const c=document.createElement('canvas');c.width=c.height=size;const x=c.getContext('2d');
+      x.fillStyle='#fff';x.fillRect(0,0,size,size);x.imageSmoothingQuality='high';
+      x.drawImage(img,(img.width-side)/2,(img.height-side)/2,side,side,0,0,size,size);
+      put(path,await new Promise((ok,no)=>c.toBlob(b=>b?ok(b):no(new Error('icon resizing failed')),'image/png')));
+    }
+    put('pp.webmanifest',new Blob([JSON.stringify({name,short_name:name,start_url:'./',display:'standalone',icons:[192,512].map(n=>({src:`icon-${n}.png?v=${v}`,sizes:`${n}x${n}`,type:'image/png'}))})]));
+  }
+  if(!html){
+    const f=tree.find(f=>f.path==='index.html');
+    const d=await api(`${base}/git/blobs/${f.sha}`);
+    html=new Blob([Uint8Array.from(atob(d.content.replace(/\s/g,'')),c=>c.charCodeAt(0))]);
+  }
+  put('index.html',new Blob([addTags(await html.text(),name,v,!!image)]));
+}
+const wait=ms=>new Promise(r=>setTimeout(r,ms));
+const latest=base=>api(base+'/pages/builds/latest').catch(()=>null);
+async function kick(base,branch){
+  try{await api(base+'/pages/builds','POST')}
+  catch{
+    const ref=await api(`${base}/git/ref/heads/${enc(branch)}`),old=await api(`${base}/git/commits/${ref.object.sha}`);
+    const c=await api(base+'/git/commits','POST',{message:'Force site rebuild',tree:old.tree.sha,parents:[ref.object.sha]});
+    await api(`${base}/git/refs/heads/${enc(branch)}`,'PATCH',{sha:c.sha});
+  }
+}
+async function watch(base,before){
+  for(let i=0;i<18;i++){
+    await wait(5000);
+    const b=await latest(base);
+    say(`Waiting for GitHub to put the site live… ${(i+1)*5}s`);
+    if(b&&b.url!==before){if(b.status==='built')return true;if(b.status==='errored')return false}
+  }
+  return false;
+}
+async function goLive(base,branch,before){
+  if(await watch(base,before))return true;
+  say('The build looks stuck. Forcing a new one…');
+  const prev=(await latest(base))?.url;await kick(base,branch);
+  return watch(base,prev);
+}
+function showSite(url,live){
+  say(live?'Your site is live.':'GitHub has not confirmed the site is live yet. Wait a few minutes, then tap Force site live.',!live);
+  const a=document.createElement('a');a.href=url+'?v='+Date.now();a.textContent=url;a.target='_blank';a.rel='noopener';$('link').replaceChildren(a);
+}
+async function ensurePages(base,branch){
+  try{return await api(base+'/pages')}
+  catch(e){if(e.status!==404)throw e;return api(base+'/pages','POST',{source:{branch,path:'/'}})}
+}
+async function force(){
+  if(busy||!current)return;
+  busy=true;$('publish').disabled=$('force').disabled=$('repo').disabled=true;$('link').replaceChildren();
+  const base=`/repos/${user}/${current.name}`;
+  try{
+    say('Forcing a rebuild…');
+    const pages=await ensurePages(base,current.branch),before=(await latest(base))?.url;
+    await kick(base,current.branch);
+    showSite(pages.html_url,await goLive(base,current.branch,before));
+  }catch(e){say('Could not rebuild: '+e.message,true)}
+  busy=false;$('publish').disabled=$('force').disabled=$('repo').disabled=false;
+}
 async function publish(){
   if(busy)return;
   const dels=[...document.querySelectorAll('#current input:checked')].map(c=>c.value).filter(p=>!queue.some(q=>q.path===p));
   const name=current?current.name:$('name').value.trim();
   if(!/^[\w.-]+$/.test(name))return say('Use letters, numbers, dots, hyphens or underscores for the name.',true);
-  if(current&&!queue.length&&!dels.length&&!confirm('No file changes. Just turn on Pages for this repo?'))return;
+  const image=$('icon').files[0];
+  if(current&&!queue.length&&!dels.length&&!image&&!confirm('No file changes. Just turn on Pages for this repo?'))return;
   if(!current&&!queue.length)return say('Add at least one file.',true);
   if(current?.private&&!confirm('This repo is private. Pages needs a paid plan for private repos, and the site is usually public. Continue?'))return;
   const paths=new Set([...tree.map(f=>f.path).filter(p=>!dels.includes(p)),...queue.map(q=>q.path)]);
   if(!paths.has('index.html')&&!confirm('There is no index.html, so the home page may not work. Publish anyway?'))return;
+  if(image&&!paths.has('index.html'))return say('An icon needs an index.html. Add one and publish again.',true);
   if(dels.length&&!confirm(`Delete ${dels.length} file(s)?`))return;
   if([...paths].some(p=>/(^|\/)_/.test(p))&&!paths.has('.nojekyll'))queue.push({path:'.nojekyll',file:new Blob([])});
   busy=true;$('publish').disabled=$('repo').disabled=true;$('link').replaceChildren();$('check').hidden=true;
@@ -194,7 +280,8 @@ async function publish(){
       current.branch=current.default_branch;
       repos.unshift(current);$('repo').add(new Option(name,name),1);$('repo').value=name;$('newBox').hidden=true;
     }
-    const branch=current.branch;
+    const branch=current.branch,before=(await latest(base))?.url;
+    await applyIcon(base,name,image,dels);
     if(queue.length||dels.length){
       let ref;
       for(let i=0;!ref;i++){
@@ -219,21 +306,16 @@ async function publish(){
       queue=[];drawQueue();
     }
     say('Turning on Pages…');
-    let pages;
-    try{pages=await api(base+'/pages')}
-    catch(e){if(e.status!==404)throw e;pages=await api(base+'/pages','POST',{source:{branch,path:'/'}})}
+    const pages=await ensurePages(base,branch);
     const url=pages.html_url||`https://${user}.github.io/${name}/`;
+    $('icon').value='';
+    const live=await goLive(base,branch,before);
     await selectRepo();
-    say('Published. GitHub usually needs a minute or two to update the site.');
-    const a=document.createElement('a');a.href=url;a.textContent=url;a.target='_blank';a.rel='noopener';$('link').replaceChildren(a);
-    $('check').hidden=false;$('check').onclick=async()=>{
-      try{const b=await api(base+'/pages/builds/latest');say(b.status==='built'?'Latest build finished. Reload your site.':b.status==='errored'?'Build failed: '+(b.error?.message||'check the repo'):'Still building…',b.status==='errored')}
-      catch(e){say('No build status available: '+e.message,true)}
-    };
+    showSite(url,live);
   }catch(e){say('Publishing stopped: '+e.message+'\nYour selected files are still listed, so you can try again.',true)}
   busy=false;$('publish').disabled=$('repo').disabled=false;
 }
-$('connect').onclick=connect;$('repo').onchange=selectRepo;$('files').onchange=addFiles;$('publish').onclick=publish;
+$('connect').onclick=connect;$('repo').onchange=selectRepo;$('files').onchange=addFiles;$('publish').onclick=publish;$('force').onclick=force;
 $('logout').onclick=()=>{store.set('');location.reload()};
 const saved=store.get();if(saved){$('token').value=saved;$('remember').checked=true;connect()}
 </script>
