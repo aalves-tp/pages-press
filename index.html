@@ -65,7 +65,7 @@ a{color:var(--blue);word-break:break-all}
 <input id="files" type="file" multiple aria-label="Choose files">
 <label for="folder">Upload into folder (optional)</label>
 <input id="folder" autocapitalize="off" placeholder="for example: css">
-<small>Files with the same path are replaced. Add more batches for other folders.</small>
+<small>ZIP files are unzipped automatically. Files with the same path are replaced. Add more batches for other folders.</small>
 <ul id="queue"></ul>
 <label for="msg">Change note</label>
 <input id="msg" value="Update site">
@@ -126,10 +126,44 @@ async function selectRepo(){
   }catch(e){say('Could not load the project: '+e.message,true)}
   $('publish').disabled=false;
 }
-function addFiles(){
-  const dir=$('folder').value.trim().replace(/^\/+|\/+$/g,'');
-  for(const f of $('files').files){const path=(dir?dir+'/':'')+f.name;queue=queue.filter(q=>q.path!==path);queue.push({path,file:f})}
-  $('files').value='';drawQueue();
+async function unzip(file){
+  const buf=await file.arrayBuffer(),v=new DataView(buf),u16=o=>v.getUint16(o,true),u32=o=>v.getUint32(o,true);
+  let end=buf.byteLength-22;while(end>=0&&u32(end)!==0x06054b50)end--;
+  if(end<0)throw new Error('not a valid ZIP file');
+  const count=u16(end+10);let p=u32(end+16),out=[];
+  if(count===0xffff||p===0xffffffff)throw new Error('this ZIP is too large (ZIP64)');
+  for(let i=0;i<count;i++){
+    const flags=u16(p+8),method=u16(p+10),size=u32(p+20),len=u16(p+28),local=u32(p+42);
+    const path=new TextDecoder().decode(new Uint8Array(buf,p+46,len)).replace(/\\/g,'/');
+    p+=46+len+u16(p+30)+u16(p+32);
+    const parts=path.split('/');
+    if(path.endsWith('/')||parts.some(x=>x==='__MACOSX'||x==='.DS_Store'||x==='.git'||x==='..'||x===''))continue;
+    if(flags&1)throw new Error('password-protected ZIPs are not supported');
+    if(method!==0&&method!==8)throw new Error('unsupported compression in '+path);
+    const start=local+30+u16(local+26)+u16(local+28);
+    let data=new Blob([buf.slice(start,start+size)]);
+    if(method===8)data=await new Response(data.stream().pipeThrough(new DecompressionStream('deflate-raw'))).blob();
+    out.push({path,file:data});
+  }
+  const top=out[0]?.path.split('/')[0]+'/';
+  if(out.every(f=>f.path.startsWith(top))&&out.some(f=>f.path===top+'index.html'))out=out.map(f=>({path:f.path.slice(top.length),file:f.file}));
+  return out;
+}
+async function addFiles(){
+  const dir=$('folder').value.trim().replace(/^\/+|\/+$/g,''),picked=[...$('files').files];
+  $('files').value='';$('publish').disabled=$('files').disabled=true;
+  for(const f of picked){
+    try{
+      const zip=/\.zip$/i.test(f.name);
+      if(zip)say('Unzipping '+f.name+'…');
+      const items=zip?await unzip(f):[{path:f.name,file:f}];
+      if(!items.length)throw new Error('the ZIP is empty');
+      for(const it of items){const path=(dir?dir+'/':'')+it.path;queue=queue.filter(q=>q.path!==path);queue.push({path,file:it.file})}
+      if(zip)say(`Added ${items.length} files from ${f.name}.`);
+    }catch(e){say(`Could not add ${f.name}: ${e.message}`,true)}
+    drawQueue();
+  }
+  $('publish').disabled=$('files').disabled=false;
 }
 function drawQueue(){
   $('queue').replaceChildren();
@@ -148,6 +182,7 @@ async function publish(){
   const paths=new Set([...tree.map(f=>f.path).filter(p=>!dels.includes(p)),...queue.map(q=>q.path)]);
   if(!paths.has('index.html')&&!confirm('There is no index.html, so the home page may not work. Publish anyway?'))return;
   if(dels.length&&!confirm(`Delete ${dels.length} file(s)?`))return;
+  if([...paths].some(p=>/(^|\/)_/.test(p))&&!paths.has('.nojekyll'))queue.push({path:'.nojekyll',file:new Blob([])});
   busy=true;$('publish').disabled=$('repo').disabled=true;$('link').replaceChildren();$('check').hidden=true;
   const base=`/repos/${user}/${name}`;
   try{
